@@ -15,7 +15,7 @@
 #   STAGE          where files are staged on the phone (default
 #                  /data/local/tmp/voicexn-stt); kept, and shared by every app
 #
-#   APP_ID=com.tmzt.roundtwo ~/src/libvoicexn/scripts/push-stt.sh
+#   APP_ID=dev.tmzt.roundtwo ~/src/libvoicexn/scripts/push-stt.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

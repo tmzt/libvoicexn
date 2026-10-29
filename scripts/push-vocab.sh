@@ -9,7 +9,7 @@
 #   STAGE    the staging file on the phone (default
 #            /data/local/tmp/voicexn-vocab.txt; removed after the copy)
 #
-#   APP_ID=com.tmzt.roundtwo ~/src/libvoicexn/scripts/push-vocab.sh my-vocab.txt
+#   APP_ID=dev.tmzt.roundtwo ~/src/libvoicexn/scripts/push-vocab.sh my-vocab.txt
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

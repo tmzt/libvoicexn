@@ -12,7 +12,7 @@
 #   STAGE          where files are staged on the phone (default
 #                  /data/local/tmp/voicexn-tts; emptied after the copy)
 #
-#   APP_ID=com.tmzt.roundtwo ~/src/libvoicexn/scripts/push-model.sh
+#   APP_ID=dev.tmzt.roundtwo ~/src/libvoicexn/scripts/push-model.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
