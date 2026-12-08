@@ -489,3 +489,26 @@ Plan: `docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md`; step 1 in
   are kept in git, so Hugging Face gives only their git SHA-1. The STT
   GGUFs are converted here by `fetch-stt.sh`, so nothing upstream
   publishes theirs.
+
+## 2026-12-07 22:06 EST — Shared models folder, step 5: departures
+
+`docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md`, step 5.
+- **The example's explicit root is `--models <root>`.** `--model <dir>`
+  keeps its old meaning, Phonon's own folder, which wins over the roots;
+  a root holds both models, so it needs its own flag.
+- **The example keeps its phrase list.** Plan 2.8 has a shared root never
+  give an app its `vocab.txt`. When the STT model comes from the shared
+  root, the example sets `SttConfig.vocab` to the `vocab.txt` in its own
+  folder, if there is one, as an app choosing its own list.
+- **A model is looked for again when All files access comes on.** While
+  access is off, the example reads it once a second. When it turns on,
+  each model not found is looked for again, and its worker restarts with a
+  new playback ring or microphone sink.
+- **The S23's STT model was moved, not pushed.** On the owner's
+  instruction, its three GGUFs, `config.json` and `tokenizer.model` were
+  copied from the example's data folder into
+  `/sdcard/voicexn/models/stt-1b-en_fr` on the phone, one file at a time.
+  Each copy's SHA-256 was checked against `scripts/models.tsv` before the
+  data folder's copy was deleted. `run-as` cannot write to shared
+  storage (the copy came out empty), so it was piped through the shell's
+  `cat`. Phonon and `vocab.txt` stay in the data folder.
