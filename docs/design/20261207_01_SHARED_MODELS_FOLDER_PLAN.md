@@ -452,3 +452,32 @@ with the manifest (2.2), `ModelRoots`, `Found`, `NotFound`,
 `manifest_tsv`, with `scripts/models.tsv` committed just before it. From
 here this document changes only on the owner's explicit instruction, and
 departures are recorded in CHANGES.md (Rule 1.7).
+
+## Amendment — 2026-12-07 21:55 EST: step 5 adds a voice selection, and names the libraries
+
+On the owner's instruction of 2026-12-07 ("since we're touching it, add a
+model selection with selectable label", then: "it's in [an app] already,
+but that version filters the voices, this version should list them all",
+and "dynamic ChoiceLabel should move into libcontrols as a plan"), step
+5 gains two items. The rest of step 5, and its **Done when:**, stay as
+written.
+
+1. **The libraries.** The example moves from libmorph `bb0174d` (0.3.x)
+   to libmorph 0.13.2 (`57ac4614`), the first set with
+   `mobile-all-files-access` and a libcontrols with a run-time choice
+   control. It also moves to libmorph-build `3a790801`, libmsdf 0.7.0
+   (`97b0f075`, the revision libcontrols pins) and libcontrols 0.14.2.
+   All four use wgpu 30.0.1.
+2. **The voice selection.** The example shows a libcontrols
+   `ChoiceLabel<String>` (libcontrols' `docs/design/20261207_01_CHOICE_LABEL_PLAN.md`)
+   under its status lines.
+   - Its items are set from `TtsEvent::Loaded { voices }`: every voice
+     Phonon loaded, in that order, the character voices included, with
+     none filtered out.
+   - Each `TtsRequest::Speak` carries the selected voice.
+   - A tap on the label's chevrons steps through the voices and doesn't
+     speak or arm listening.
+   - The choice lasts for the run.
+
+   Added to the **Done when:** on the Tab S9+, the label steps through all
+   37 voices, and the next utterance is spoken in the voice shown.
