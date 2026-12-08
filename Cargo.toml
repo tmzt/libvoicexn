@@ -26,6 +26,12 @@ earshot = { version = "1.2.2", optional = true }
 # Phonon on xn, CPU only; `hf` reads the checkpoint's tokenizer.json.
 # 0.4.1 (tag v0.4.1) is not on crates.io yet.
 ptts = { git = "https://github.com/gradium-ai/xn-ptts", rev = "49b9033e44ab0fbb935973eca3213757644d1bbb", features = ["hf"] }
+# The models' SHA-256, for `models::verify` and `install`'s `verify`
+# (plan 20261207_01, 2.6 item 3), behind `models-verify`. 0.11 picks the
+# CPU's SHA-256 instructions at run time on aarch64 and x86 with no C
+# (0.10 needs `asm` and sha2-asm's C build for that): 581 MB/s with 0.10's
+# software path on this Mac, against openssl's 2.4 GB/s.
+sha2 = { version = "0.11", optional = true }
 
 [features]
 default = []
@@ -41,6 +47,9 @@ session = ["stt-moshi-xn"]
 # The session on the default devices, for apps without libmorph
 # (plan 20261029_01, decision 3).
 cpal = ["session", "dep:cpal"]
+# Check the models' SHA-256 against the manifest: `models::verify`, and
+# `models::install` with `verify` (plan 20261207_01, 2.6 item 3).
+models-verify = ["dep:sha2"]
 
 [dev-dependencies]
 tempfile = "3"

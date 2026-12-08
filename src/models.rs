@@ -362,6 +362,185 @@ pub fn manifest_tsv() -> String {
     out
 }
 
+/// The folder under a root where installs are staged, and where an
+/// incomplete copy is moved aside: `<root>/.voicexn/partial`.
+pub fn partial_dir(root: &Path) -> PathBuf {
+    root.join(".voicexn").join("partial")
+}
+
+/// Copy the model in `src` into `root` (plan 20261207_01, 2.6), and give
+/// its folder there, `<root>/<name>`.
+///
+/// 1. When `<root>/<name>` is already complete for `needed`, nothing is
+///    copied, and `src` is not read.
+/// 2. Otherwise `needed` and [`ModelSpec::dirs`] are copied from `src`,
+///    which must be complete, into a folder of their own under
+///    [`partial_dir`], and checked there: the sizes, and with `verify`
+///    each SHA-256.
+/// 3. An incomplete `<root>/<name>` is renamed to
+///    `<name>-old-<nanos>` under [`partial_dir`], and left there.
+/// 4. The staged folder is renamed to `<root>/<name>`. When another
+///    install got there first, its own staged folder is deleted and the
+///    winner's folder is given, once it is complete.
+///
+/// It never deletes a model folder or an `-old-` folder, so an app
+/// reading a shared copy never has it taken away. With `verify` and
+/// without the `models-verify` feature it refuses, before copying.
+pub fn install(
+    src: &Path,
+    root: &Path,
+    spec: &ModelSpec,
+    needed: &[&str],
+    verify: bool,
+) -> Result<PathBuf, String> {
+    let target = root.join(spec.name);
+    if spec.complete(&target, needed).is_ok() {
+        return Ok(target);
+    }
+    if verify && !cfg!(feature = "models-verify") {
+        return Err(NEEDS_FEATURE.to_string());
+    }
+    spec.complete(src, needed)
+        .map_err(|why| format!("{}: {why}", src.display()))?;
+    let partial = partial_dir(root);
+    std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let stage = fresh_dir(&partial, spec.name)?;
+    let staged = copy_model(src, &stage, spec, needed).and_then(|()| {
+        spec.complete(&stage, needed)?;
+        if verify {
+            check_hashes(&stage, spec, needed)?;
+        }
+        Ok(())
+    });
+    if let Err(why) = staged {
+        discard(&stage);
+        return Err(why);
+    }
+    if target.exists() {
+        if spec.complete(&target, needed).is_ok() {
+            discard(&stage);
+            return Ok(target);
+        }
+        let aside = partial.join(format!("{}-old-{}", spec.name, nanos()));
+        std::fs::rename(&target, &aside)
+            .map_err(|e| format!("{}: not moved aside: {e}", target.display()))?;
+        log::info!(
+            "models: an incomplete {} moved to {}",
+            spec.name,
+            aside.display()
+        );
+    }
+    match std::fs::rename(&stage, &target) {
+        Ok(()) => {
+            log::info!("models: {} installed in {}", spec.name, target.display());
+            Ok(target)
+        }
+        Err(e) => {
+            discard(&stage);
+            spec.complete(&target, needed)
+                .map(|()| target.clone())
+                .map_err(|why| format!("{}: {e}; and {why}", target.display()))
+        }
+    }
+}
+
+const NEEDS_FEATURE: &str = "verify needs libvoicexn's models-verify feature";
+
+/// Check the SHA-256 of each file in `needed` in `dir` against the
+/// manifest (plan 20261207_01, 2.6 item 3). Sizes are checked first.
+#[cfg(feature = "models-verify")]
+pub fn verify(dir: &Path, spec: &ModelSpec, needed: &[&str]) -> Result<(), String> {
+    spec.complete(dir, needed)?;
+    check_hashes(dir, spec, needed)
+}
+
+#[cfg(feature = "models-verify")]
+fn check_hashes(dir: &Path, spec: &ModelSpec, needed: &[&str]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    for path in needed {
+        let Some(file) = spec.file(path) else {
+            return Err(format!("{path} is not in {}'s manifest", spec.name));
+        };
+        let mut f = std::fs::File::open(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| format!("{path}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if hex != file.sha256 {
+            return Err(format!("{path}'s SHA-256 is {hex}, not {}", file.sha256));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "models-verify"))]
+fn check_hashes(_: &Path, _: &ModelSpec, _: &[&str]) -> Result<(), String> {
+    Err(NEEDS_FEATURE.to_string())
+}
+
+/// Copy `needed`, and every file in each of `spec.dirs`, from `src` into
+/// `stage`.
+fn copy_model(src: &Path, stage: &Path, spec: &ModelSpec, needed: &[&str]) -> Result<(), String> {
+    let copy = |from: &Path, to: &Path| {
+        std::fs::copy(from, to)
+            .map(|_| ())
+            .map_err(|e| format!("{}: {e}", from.display()))
+    };
+    for path in needed {
+        copy(&src.join(path), &stage.join(path))?;
+    }
+    for sub in spec.dirs {
+        let to = stage.join(sub);
+        std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+        let entries = std::fs::read_dir(src.join(sub)).map_err(|e| format!("{sub}/: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{sub}/: {e}"))?;
+            if entry.path().is_file() {
+                copy(&entry.path(), &to.join(entry.file_name()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A new, empty folder `<name>-<pid>-<nanos>` under `partial`.
+fn fresh_dir(partial: &Path, name: &str) -> Result<PathBuf, String> {
+    let pid = std::process::id();
+    let mut n = nanos();
+    loop {
+        let dir = partial.join(format!("{name}-{pid}-{n}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+}
+
+/// Delete an install's own staged folder; a failure is only logged.
+fn discard(stage: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(stage) {
+        log::warn!("models: {} not removed: {e}", stage.display());
+    }
+}
+
+fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,6 +771,180 @@ mod tests {
             panic!(
                 "{} was out of date and has been written; commit it",
                 path.display()
+            );
+        }
+    }
+
+    /// A small model with real contents, for installs: "hello" and
+    /// "world!", and a voice.
+    const SMALL: ModelSpec = ModelSpec {
+        name: "small",
+        source: "the tests",
+        files: &[
+            ModelFile {
+                path: "a.txt",
+                size: 5,
+                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            },
+            ModelFile {
+                path: "b.txt",
+                size: 6,
+                sha256: "711e9609339e92b03ddc0a211827dba421f38f9ed8b9d806e1ffdd8c15ffa03d",
+            },
+        ],
+        dirs: &["voices"],
+    };
+    const BOTH: [&str; 2] = ["a.txt", "b.txt"];
+
+    fn small_source(root: &Path) -> PathBuf {
+        let dir = root.join("src").join("small");
+        std::fs::create_dir_all(dir.join("voices")).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        std::fs::write(dir.join("b.txt"), "world!").unwrap();
+        std::fs::write(dir.join("voices").join("Alfie.safetensors"), "v").unwrap();
+        dir
+    }
+
+    /// The folders left under `<root>/.voicexn/partial`.
+    fn left(root: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(partial_dir(root))
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_install_into_an_empty_root() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        let root = t.path().join("shared");
+        let dir = install(&src, &root, &SMALL, &BOTH, false).unwrap();
+        assert_eq!(dir, root.join("small"));
+        assert_eq!(SMALL.complete(&dir, &BOTH), Ok(()));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello");
+        assert!(dir.join("voices").join("Alfie.safetensors").is_file());
+        assert!(left(&root).is_empty(), "{:?}", left(&root));
+    }
+
+    #[test]
+    fn an_install_into_a_complete_root_copies_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        let root = t.path().join("shared");
+        install(&src, &root, &SMALL, &BOTH, false).unwrap();
+        // The source is gone: it is not read the second time.
+        std::fs::remove_dir_all(&src).unwrap();
+        assert_eq!(
+            install(&src, &root, &SMALL, &BOTH, false),
+            Ok(root.join("small"))
+        );
+    }
+
+    #[test]
+    fn an_incomplete_folder_is_moved_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        let root = t.path().join("shared");
+        std::fs::create_dir_all(root.join("small")).unwrap();
+        std::fs::write(root.join("small").join("a.txt"), "hel").unwrap();
+        let dir = install(&src, &root, &SMALL, &BOTH, false).unwrap();
+        assert_eq!(SMALL.complete(&dir, &BOTH), Ok(()));
+        let old = left(&root);
+        assert_eq!(old.len(), 1, "{old:?}");
+        assert!(old[0].starts_with("small-old-"), "{old:?}");
+        let kept = partial_dir(&root).join(&old[0]).join("a.txt");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "hel");
+    }
+
+    #[test]
+    fn an_incomplete_source_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        std::fs::remove_file(src.join("b.txt")).unwrap();
+        let root = t.path().join("shared");
+        let why = install(&src, &root, &SMALL, &BOTH, false).unwrap_err();
+        assert!(why.ends_with("b.txt missing"), "{why}");
+        assert!(!root.join("small").exists());
+    }
+
+    #[test]
+    fn two_installs_at_once_leave_one_folder() {
+        for _ in 0..20 {
+            let t = tempfile::tempdir().unwrap();
+            let src = small_source(t.path());
+            let root = t.path().join("shared");
+            let results: Vec<_> = std::thread::scope(|s| {
+                let a = s.spawn(|| install(&src, &root, &SMALL, &BOTH, false));
+                let b = s.spawn(|| install(&src, &root, &SMALL, &BOTH, false));
+                vec![a.join().unwrap(), b.join().unwrap()]
+            });
+            for r in &results {
+                assert_eq!(r.as_deref(), Ok(root.join("small").as_path()));
+            }
+            assert_eq!(SMALL.complete(&root.join("small"), &BOTH), Ok(()));
+            assert!(left(&root).is_empty(), "{:?}", left(&root));
+        }
+    }
+
+    #[cfg(not(feature = "models-verify"))]
+    #[test]
+    fn verify_needs_the_feature() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        let root = t.path().join("shared");
+        assert_eq!(
+            install(&src, &root, &SMALL, &BOTH, true),
+            Err(NEEDS_FEATURE.to_string())
+        );
+        assert!(!root.exists());
+    }
+
+    #[cfg(feature = "models-verify")]
+    #[test]
+    fn verify_fails_on_one_changed_byte() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        assert_eq!(verify(&src, &SMALL, &BOTH), Ok(()));
+        std::fs::write(src.join("a.txt"), "hellp").unwrap();
+        let why = verify(&src, &SMALL, &BOTH).unwrap_err();
+        assert!(why.starts_with("a.txt's SHA-256 is "), "{why}");
+
+        let root = t.path().join("shared");
+        let why = install(&src, &root, &SMALL, &BOTH, true).unwrap_err();
+        assert!(why.starts_with("a.txt's SHA-256 is "), "{why}");
+        assert!(!root.join("small").exists());
+        assert!(left(&root).is_empty(), "{:?}", left(&root));
+        std::fs::write(src.join("a.txt"), "hello").unwrap();
+        assert_eq!(
+            install(&src, &root, &SMALL, &BOTH, true),
+            Ok(root.join("small"))
+        );
+    }
+
+    /// The real models in `$VOICEXN_MODELS`, hashed and timed: `cargo test
+    /// --release --features models-verify -- --ignored --nocapture
+    /// verify_the_real_models`.
+    #[cfg(feature = "models-verify")]
+    #[test]
+    #[ignore = "reads the real models in VOICEXN_MODELS"]
+    fn verify_the_real_models() {
+        let root = PathBuf::from(std::env::var("VOICEXN_MODELS").expect("VOICEXN_MODELS"));
+        for spec in ALL {
+            let needed = spec.all_files();
+            let bytes: u64 = spec.files.iter().map(|f| f.size).sum();
+            let start = std::time::Instant::now();
+            verify(&root.join(spec.name), spec, &needed).unwrap();
+            let secs = start.elapsed().as_secs_f64();
+            println!(
+                "{}: {} bytes in {secs:.2} s, {:.0} MB/s",
+                spec.name,
+                bytes,
+                bytes as f64 / secs / 1e6
             );
         }
     }
