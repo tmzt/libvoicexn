@@ -454,6 +454,67 @@ pub fn verify(dir: &Path, spec: &ModelSpec, needed: &[&str]) -> Result<(), Strin
     check_hashes(dir, spec, needed)
 }
 
+/// Move a copy found in an app's own folder into the shared root (plan
+/// 20261207_01, 2.9), and give the shared folder, `<shared_root>/<name>`.
+///
+/// 1. When the shared root already holds a copy complete for `needed`
+///    whose SHA-256 match the manifest, nothing is copied.
+/// 2. Otherwise [`install`] copies `needed` and [`ModelSpec::dirs`] there,
+///    checking each SHA-256.
+/// 3. Then the files moved are deleted from the app's folder, `found.dir`:
+///    `needed` and each of [`ModelSpec::dirs`]. Any other file there, such
+///    as another quantization, is left, and the folder is removed only
+///    when nothing is left in it.
+///
+/// Only a [`RootKind::App`] copy is moved. On any failure the app's copy is
+/// kept and the error is returned. A shared copy that is complete but
+/// whose hashes don't match is left alone, and so is the app's.
+#[cfg(feature = "models-verify")]
+pub fn migrate(
+    found: &Found,
+    shared_root: &Path,
+    spec: &ModelSpec,
+    needed: &[&str],
+) -> Result<PathBuf, String> {
+    if found.kind != RootKind::App {
+        return Err(format!(
+            "{}: a {:?} copy is not the app's own; only App copies are moved",
+            found.dir.display(),
+            found.kind
+        ));
+    }
+    let target = shared_root.join(spec.name);
+    if spec.complete(&target, needed).is_ok() {
+        verify(&target, spec, needed).map_err(|why| format!("{}: {why}", target.display()))?;
+        log::info!("models: {} is already in {}", spec.name, target.display());
+    } else {
+        install(&found.dir, shared_root, spec, needed, true)?;
+    }
+    let not_deleted = |p: &Path, e: std::io::Error| format!("{}: not deleted: {e}", p.display());
+    for path in needed {
+        let p = found.dir.join(path);
+        std::fs::remove_file(&p).map_err(|e| not_deleted(&p, e))?;
+    }
+    for sub in spec.dirs {
+        let p = found.dir.join(sub);
+        std::fs::remove_dir_all(&p).map_err(|e| not_deleted(&p, e))?;
+    }
+    // Only when empty: other files there are not the library's to delete.
+    if std::fs::remove_dir(&found.dir).is_err() {
+        log::info!(
+            "models: {} keeps files the migration did not need",
+            found.dir.display()
+        );
+    }
+    log::info!(
+        "models: {} moved from {} to {}",
+        spec.name,
+        found.dir.display(),
+        target.display()
+    );
+    Ok(target)
+}
+
 #[cfg(feature = "models-verify")]
 fn check_hashes(dir: &Path, spec: &ModelSpec, needed: &[&str]) -> Result<(), String> {
     use sha2::{Digest, Sha256};
@@ -924,6 +985,114 @@ mod tests {
             install(&src, &root, &SMALL, &BOTH, true),
             Ok(root.join("small"))
         );
+    }
+
+    #[cfg(feature = "models-verify")]
+    fn app_copy(dir: PathBuf) -> Found {
+        Found {
+            dir,
+            kind: RootKind::App,
+        }
+    }
+
+    #[cfg(feature = "models-verify")]
+    #[test]
+    fn a_migrated_copy_moves_and_its_folder_is_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        // A file the manifest doesn't need, as an unused quantization.
+        std::fs::write(src.join("unused.gguf"), "spare").unwrap();
+        let root = t.path().join("shared");
+        let dir = migrate(&app_copy(src.clone()), &root, &SMALL, &["a.txt"]).unwrap();
+        assert_eq!(dir, root.join("small"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello");
+        assert!(!dir.join("b.txt").exists(), "only what is needed is copied");
+        assert!(!dir.join("unused.gguf").exists());
+        assert!(dir.join("voices").join("Alfie.safetensors").is_file());
+        assert!(!src.join("a.txt").exists(), "the moved file is deleted");
+        assert!(!src.join("voices").exists());
+        assert!(src.join("b.txt").is_file(), "files not moved stay");
+        assert!(src.join("unused.gguf").is_file());
+        assert!(left(&root).is_empty(), "{:?}", left(&root));
+    }
+
+    #[cfg(feature = "models-verify")]
+    #[test]
+    fn an_emptied_app_folder_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        let root = t.path().join("shared");
+        migrate(&app_copy(src.clone()), &root, &SMALL, &BOTH).unwrap();
+        assert!(!src.exists());
+    }
+
+    #[cfg(feature = "models-verify")]
+    #[test]
+    fn a_complete_shared_copy_is_kept_and_the_app_s_copy_deleted() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("shared");
+        let first = small_source(t.path());
+        install(&first, &root, &SMALL, &BOTH, true).unwrap();
+        let shared = std::fs::metadata(root.join("small").join("a.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let src = small_source(t.path());
+        assert_eq!(
+            migrate(&app_copy(src.clone()), &root, &SMALL, &BOTH),
+            Ok(root.join("small"))
+        );
+        assert!(!src.exists());
+        let after = std::fs::metadata(root.join("small").join("a.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(shared, after, "the shared copy is not rewritten");
+    }
+
+    #[cfg(feature = "models-verify")]
+    #[test]
+    fn a_bad_hash_keeps_the_app_s_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        std::fs::write(src.join("a.txt"), "hellp").unwrap();
+        let root = t.path().join("shared");
+        let why = migrate(&app_copy(src.clone()), &root, &SMALL, &BOTH).unwrap_err();
+        assert!(why.starts_with("a.txt's SHA-256 is "), "{why}");
+        assert!(src.join("a.txt").is_file(), "the app's copy is kept");
+        assert!(!root.join("small").exists());
+
+        // A complete shared copy whose hashes are wrong: both are kept.
+        let src = small_source(t.path());
+        std::fs::create_dir_all(root.join("small").join("voices")).unwrap();
+        std::fs::write(
+            root.join("small").join("voices").join("Alfie.safetensors"),
+            "v",
+        )
+        .unwrap();
+        std::fs::write(root.join("small").join("a.txt"), "hellp").unwrap();
+        std::fs::write(root.join("small").join("b.txt"), "world!").unwrap();
+        let why = migrate(&app_copy(src.clone()), &root, &SMALL, &BOTH).unwrap_err();
+        assert!(why.contains("a.txt's SHA-256 is "), "{why}");
+        assert!(src.join("a.txt").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("small").join("a.txt")).unwrap(),
+            "hellp"
+        );
+    }
+
+    #[cfg(feature = "models-verify")]
+    #[test]
+    fn a_shared_copy_is_not_migrated() {
+        let t = tempfile::tempdir().unwrap();
+        let src = small_source(t.path());
+        let found = Found {
+            dir: src.clone(),
+            kind: RootKind::Shared,
+        };
+        let why = migrate(&found, &t.path().join("shared"), &SMALL, &BOTH).unwrap_err();
+        assert!(why.contains("only App copies are moved"), "{why}");
+        assert!(src.join("a.txt").is_file());
     }
 
     /// This machine's desktop shared root, as `scripts/link-shared.sh`

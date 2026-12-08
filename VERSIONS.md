@@ -156,3 +156,14 @@ steps 1 to 3). Everything is added; nothing existing changes.
   `Explicit` copy.
 - Added, scripts: `scripts/models.tsv`, the manifest for the shell
   scripts, kept equal to the constants by a test.
+
+## 0.4.2 — 2026-12-07 (this commit, tag v0.4.2)
+
+Shared models folder, step 6 (`docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md`).
+
+- Added, with `models-verify`: `models::migrate(found, shared_root, spec,
+  needed) -> Result<PathBuf, String>`. It moves a copy found in an app's
+  own folder (`RootKind::App`) into the shared root, checking each SHA-256,
+  then deletes the files it moved from the app's folder. Other files
+  there are left, and the folder is removed only when empty. A complete,
+  matching shared copy is kept and nothing is copied.
