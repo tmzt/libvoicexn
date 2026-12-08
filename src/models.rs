@@ -926,6 +926,21 @@ mod tests {
         );
     }
 
+    /// This machine's desktop shared root, as `scripts/link-shared.sh`
+    /// leaves it, holds a complete copy of each model with every file:
+    /// `cargo test -- --ignored --nocapture the_desktop_shared_root_is_complete`.
+    #[test]
+    #[ignore = "reads this machine's shared models folder"]
+    fn the_desktop_shared_root_is_complete() {
+        let shared = desktop_shared_root().expect("a desktop shared root");
+        let roots = ModelRoots::default().shared(&shared);
+        for spec in ALL {
+            let found = roots.find(spec, &spec.all_files()).unwrap();
+            assert_eq!(found.kind, RootKind::Shared);
+            println!("{}: complete in {}", spec.name, found.dir.display());
+        }
+    }
+
     /// The real models in `$VOICEXN_MODELS`, hashed and timed: `cargo test
     /// --release --features models-verify -- --ignored --nocapture
     /// verify_the_real_models`.
