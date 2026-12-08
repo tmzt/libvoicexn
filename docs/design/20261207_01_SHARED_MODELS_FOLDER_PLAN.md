@@ -1,7 +1,7 @@
 ---
 title: A shared models folder, so every app using libvoicexn on a machine or a phone loads one copy of the voice models
 date: 2026-12-07
-status: Draft
+status: In implementation
 covers:
   - "A `models` module: a built-in manifest of the two models (their
     files, sizes and SHA-256), an ordered list of model roots, and a
@@ -443,3 +443,12 @@ recommended, and the body already says so, so nothing in it changes:
 
 The status stays `Draft` until the first commit that implements step 1
 sets `In implementation` (Rule 1.5).
+
+## Amendment — 2026-12-07 21:19 EST: implementation started; the document is now immutable
+
+Step 1 is implemented in the commit that adds this amendment: `src/models.rs`
+with the manifest (2.2), `ModelRoots`, `Found`, `NotFound`,
+`desktop_shared_root` and `android_shared_root` (2.3, 2.4), and
+`manifest_tsv`, with `scripts/models.tsv` committed just before it. From
+here this document changes only on the owner's explicit instruction, and
+departures are recorded in CHANGES.md (Rule 1.7).

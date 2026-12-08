@@ -10,6 +10,7 @@ pub mod boost;
 #[cfg(feature = "stt-moshi-xn")]
 pub mod capture;
 pub mod config;
+pub mod models;
 pub mod playback;
 #[cfg(feature = "session")]
 pub mod session;
