@@ -423,3 +423,23 @@ This section is guidance. Each app's own plan decides the details.
 5. **Checking hashes at load:** should a load ever check hashes?
    **Recommended:** sizes only at load, and hashes at install and push,
    as written.
+
+## Amendment — 2026-12-07 21:15 EST: approved with the recommended answers
+
+The owner approved this plan on 2026-12-07 ("yes, approve with the
+recommended answers"). Section 6's open questions are settled as
+recommended, and the body already says so, so nothing in it changes:
+
+1. The Android shared root is top-level `voicexn/models`
+   (`/storage/emulated/0/voicexn/models`), not under `Download/`.
+2. On macOS it is under `Application Support`, not `Caches`.
+3. No `BlobStoreManager` in this plan. Its lease quota, and whether
+   `openBlob`'s descriptor can be mapped, are measured on the Tab S9+
+   before any later plan adds it.
+4. The fetch scripts keep fetching into this repository's `models/`;
+   `link-shared.sh` links the shared root to it.
+5. A load checks sizes only; hashes are checked by `install` with
+   `verify`, by `models::verify` and by `push-shared.sh`.
+
+The status stays `Draft` until the first commit that implements step 1
+sets `In implementation` (Rule 1.5).
