@@ -463,3 +463,29 @@ that never delete; `push-shared.sh` and `link-shared.sh`; and
 `SttConfig::in_roots` and `TtsConfig::in_roots`. Everything is added, as
 0.4.1. Step 1 (the manifest, roots and lookup, and `scripts/models.tsv`)
 starts now.
+
+## 2026-12-07 21:25 EST — Shared models folder, steps 1 and 2: departures and findings
+
+Plan: `docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md`; step 1 in
+`4843a20` (with `scripts/models.tsv` in `d2568ea`), step 2 in `2af38ef`.
+
+- Step 1: `ModelSpec::needed_for(quant)` is behind `stt-moshi-xn`, where
+  `SttQuant` is. An ungated `ModelSpec::needed_with(gguf)` does the work,
+  and `ModelSpec::all_files` gives what a text-to-speech load needs.
+- Step 2, 2.6 item 3: `install` keeps its `verify` argument with or
+  without `models-verify`, so the signature does not depend on a feature.
+  Without the feature, `verify: true` is refused before anything is
+  copied ("verify needs libvoicexn's models-verify feature").
+- Step 2: `sha2` is 0.11, not 0.10. 0.10 uses the CPU's SHA-256
+  instructions only with its `asm` feature and sha2-asm's C build; 0.11
+  picks them at run time in Rust. Hashing the real models on this Mac:
+  581 MB/s with 0.10, 2.5 GB/s with 0.11 (openssl: 2.4 GB/s). The
+  ignored test `verify_the_real_models` measures it. The crate still
+  checks for `aarch64-linux-android`.
+- The manifest's hashes were measured here. Hugging Face publishes a
+  SHA-256 only for files kept in LFS, as `x-linked-etag`, and it matches
+  ours for `phonon-31m-en/model.q8.gguf`, `default-voice.safetensors`
+  and `stt-1b-en_fr/tokenizer.model`. `config.json` and `tokenizer.json`
+  are kept in git, so Hugging Face gives only their git SHA-1. The STT
+  GGUFs are converted here by `fetch-stt.sh`, so nothing upstream
+  publishes theirs.
