@@ -481,3 +481,63 @@ written.
 
    Added to the **Done when:** on the Tab S9+, the label steps through all
    37 voices, and the next utterance is spoken in the voice shown.
+
+## Amendment — 2026-12-07 22:16 EST: step 6, apps move their own copies into the shared root
+
+On the owner's instruction of 2026-12-07 ("it should migrate them. I have
+other apps which use the same library/models. we can remove the other
+quants which aren't being used"), approved as proposed. This adds a
+step 6 and a decision 2.9. Decision 2.6 item 2 is narrowed as item 4 says;
+the rest of the plan is unchanged.
+
+### 2.9 Moving an app's copy into the shared root
+
+1. `models::migrate(found: &Found, shared_root: &Path, spec: &ModelSpec,
+   needed: &[&str]) -> Result<PathBuf, String>`, under `models-verify`,
+   moves a copy found in an app's own folder (`RootKind::App`) into the
+   shared root:
+   1. When `<shared_root>/<name>` is already complete for `needed` and
+      its SHA-256 match the manifest, nothing is copied.
+   2. Otherwise it calls `install(found.dir, shared_root, spec, needed,
+      true)`, which copies only `needed` (and `dirs`) and checks each
+      SHA-256.
+   3. Then it deletes the app's whole model folder, `found.dir`,
+      including files `needed` doesn't name, such as unused
+      quantizations, and returns the shared folder.
+   4. A copy of any other kind is refused with an error. On any failure
+      the app's copy is kept, and the error is returned.
+2. Apps call it on Android only, once All files access is `Granted`, on a
+   background thread. The app keeps running on its own copy meanwhile:
+   deleting a file Android has open is safe. From the next launch the
+   model loads from the shared root.
+3. Not moved:
+   - `vocab.txt`, which is the app's own (2.8).
+   - Desktop copies: the example's `models/` folder is in the
+     repository, and `scripts/link-shared.sh` covers the Mac.
+4. Decision 2.6 item 2 ("the library never deletes a model folder from a
+   root") still holds for the shared root. The one folder the library
+   deletes is an app's own copy, in `migrate`, and only after the
+   shared copy has been verified.
+
+### Versions
+
+libvoicexn 0.4.1 → **0.4.2**: `migrate` is additive.
+
+### Step 6: apps move their own copies into the shared root
+
+- `models::migrate` (2.9) with tests: a copy moves and its folder is
+  gone; an extra file in the app's copy is not copied; a complete shared
+  copy is kept and the app's copy is deleted; a bad hash keeps the app's
+  copy; a `Shared` copy is refused.
+- The voicexn example calls it for each model found in its data folder,
+  once access is `Granted`, on a thread of its own, and shows "moving the
+  <name> model to the shared folder…" in its status line until it ends.
+- The `VERSIONS.md` entry, and the tag `v0.4.2`.
+
+**Done when:**
+- `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test
+  --all-features` pass, and `v0.4.2` is tagged;
+- on the S23, Phonon, still in the example's data folder, moves to the
+  shared root on the first launch with access on, and the next launch
+  loads both models from the shared root, with only `vocab.txt` left in
+  the data folder.
