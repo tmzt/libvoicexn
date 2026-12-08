@@ -129,3 +129,30 @@ flankr's `flankr-audio` 0.2.0 moves here.
 - Changed, scripts: `push-model.sh`, `push-stt.sh` and `push-vocab.sh`
   take `APP_ID`, `VOICEXN_MODELS` and `STAGE`, and follow links in a
   shared models folder.
+
+## 0.4.1 — 2026-12-07 (tag v0.4.1)
+
+A shared models folder, so every app on a machine or a phone can load one
+copy of the models (`docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md`,
+steps 1 to 3). Everything is added; nothing existing changes.
+
+- Added, the `models` module:
+  - `ModelFile { path, size, sha256 }` and `ModelSpec { name, source,
+    files, dirs }`, with `file`, `all_files`, `needed_with`, `complete`
+    and, with `stt-moshi-xn`, `needed_for(SttQuant)`.
+  - The manifest: `PHONON_31M_EN`, `STT_1B_EN_FR` and `ALL`.
+  - `RootKind` (`Env`, `Explicit`, `Shared`, `App`; non-exhaustive),
+    `ModelRoots` (`from_env`, `explicit`, `shared`, `app`, `roots`,
+    `find`), `Found { dir, kind }` and `NotFound { name, tried }`, which
+    implements `Display` and `Error`.
+  - `desktop_shared_root()`, `android_shared_root(&Path)`, `partial_dir`
+    and `manifest_tsv`.
+  - `install(src, root, spec, needed, verify) -> Result<PathBuf, String>`.
+  - With the new `models-verify` feature (sha2 0.11): `verify(dir, spec,
+    needed)`, and `install`'s `verify`.
+- Added: `SttConfig::in_roots(&ModelRoots)` (with `stt-moshi-xn`) and
+  `TtsConfig::in_roots(&ModelRoots)`, each `-> Result<Self, NotFound>`.
+  `vocab.txt` beside the model folder is used only for an `App` or
+  `Explicit` copy.
+- Added, scripts: `scripts/models.tsv`, the manifest for the shell
+  scripts, kept equal to the constants by a test.
