@@ -450,3 +450,16 @@ Plan `docs/design/20261029_01_SESSION_PLAN.md`; `c35a412` to `7caeb92`
   `run-as`. RoundTwo is the first other app to use them.
 - Step 6: `v0.4.0` is tagged; it and `v0.3.0` are pushed with the branch
   once the owner has heard the turns above.
+
+## 2026-12-07 21:16 EST — Shared models folder plan: one copy of the models per machine; 0.4.1
+
+Plan: `docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md`, approved
+2026-12-07 with the recommended answers (its 21:15 EST amendment).
+
+A `models` module with a built-in manifest of the two models, ordered
+model roots (`VOICEXN_MODELS`, explicit, shared, the app's own) and a
+lookup that takes the first complete copy; staged installs into a root
+that never delete; `push-shared.sh` and `link-shared.sh`; and
+`SttConfig::in_roots` and `TtsConfig::in_roots`. Everything is added, as
+0.4.1. Step 1 (the manifest, roots and lookup, and `scripts/models.tsv`)
+starts now.
