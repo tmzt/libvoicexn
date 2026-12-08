@@ -1,0 +1,12 @@
+# Written by libvoicexn's tests from src/models.rs; do not edit.
+# name	path	size	sha256
+phonon-31m-en	config.json	4634	b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85
+phonon-31m-en	model.q8.gguf	64512352	a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae
+phonon-31m-en	tokenizer.json	277967	691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936
+phonon-31m-en	default-voice.safetensors	256136	dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a
+phonon-31m-en	voices/	dir	-
+stt-1b-en_fr	config.json	1315	a3f1c6f7a39fca1fb1bbff68eaabc560b8037d2cdc68aa1f489859949a4223de
+stt-1b-en_fr	tokenizer.model	120378	cd87dd5d17169151782ac700280ec057e5d658a9afbe238a048ea5ff318cce69
+stt-1b-en_fr	model.q4k.gguf	1021730304	f904f7cc93e8b7f0536f3b0fd478c7395803c5f9b47f2a46bfcd0d2be88f9d76
+stt-1b-en_fr	model.q4_0.gguf	1021730304	b5f14daa188ab3cffbee7f68a858d359aad4b47e700e03fdf408e33025d11ca9
+stt-1b-en_fr	model.q8.gguf	1432772096	548a7dcb5e34baf9ad8eaded31518b2a05e4c04f86cfe78a15cdafcce2ff00d4
