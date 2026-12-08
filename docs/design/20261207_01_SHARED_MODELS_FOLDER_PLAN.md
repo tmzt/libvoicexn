@@ -559,3 +559,9 @@ stands.
 - The S23's unused quantizations were removed by hand, on the owner's
   instruction, because they had been pushed by hand. That is no part of
   what the library does.
+
+## Amendment — 2026-12-07 22:18 EST: a correction to the previous amendment's time
+
+The amendment headed "2026-12-07 22:22 EST: migrate deletes only what it
+moved" was written at 22:17 EST by the system clock; its heading's time
+was mistyped. Its text stands.
