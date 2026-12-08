@@ -18,10 +18,10 @@ path = "src/main.rs"
 libvoicexn = { path = "../.." }
 # Its own libmorph revision: libvoicexn has no libmorph (plan 20261029_01,
 # decision 2); the audio ends are joined by two closures in src/lib.rs.
-libmorph = { git = "https://github.com/tmzt/libmorph", rev = "bb0174d14f77e4b54a250e78293b3a9cb4a6617a" }
+libmorph = { git = "https://github.com/tmzt/libmorph", rev = "57ac4614676be48c53fc2cca60b966046864805d" }
 # The revision libcontrols pins, so the graph holds one libmsdf.
-libmsdf = { git = "https://github.com/tmzt/libmsdf", rev = "b48d0664a4222ffd1fe505962d13459fbadb5034", features = ["font-apache-roboto-regular"] }
-libcontrols = { git = "https://github.com/tmzt/libcontrols", rev = "ccb783dd64b88d3d7ad20d07b7919a5177ab332d" }
+libmsdf = { git = "https://github.com/tmzt/libmsdf", rev = "97b0f07581efde67ef548a901ff2927d2e43095e", features = ["font-apache-roboto-regular"] }
+libcontrols = { git = "https://github.com/tmzt/libcontrols", rev = "8f5e42a806633b75d16b5f15dbbaa1a25f3c4a2f" }
 log = "0.4"
 
 # The library's features, forwarded, so build.rs and scripts/android.sh
@@ -36,9 +36,9 @@ stt-moshi-xn-boost = ["stt-moshi-xn", "libvoicexn/stt-moshi-xn-boost"]
 env_logger = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
-libmorph = { git = "https://github.com/tmzt/libmorph", rev = "bb0174d14f77e4b54a250e78293b3a9cb4a6617a", features = ["mobile"] }
+libmorph = { git = "https://github.com/tmzt/libmorph", rev = "57ac4614676be48c53fc2cca60b966046864805d", features = ["mobile", "mobile-all-files-access"] }
 android_logger = "0.14"
 
 # Generates the Gradle project when building for Android; a no-op on the host.
 [build-dependencies]
-libmorph-build = { git = "https://github.com/tmzt/libmorph", rev = "bb0174d14f77e4b54a250e78293b3a9cb4a6617a" }
+libmorph-build = { git = "https://github.com/tmzt/libmorph", rev = "57ac4614676be48c53fc2cca60b966046864805d" }

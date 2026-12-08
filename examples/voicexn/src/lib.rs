@@ -14,17 +14,21 @@ use std::time::Duration;
 use std::time::Instant;
 
 use libcontrols::DrawContext;
-use libmorph::{AudioSetup, Frame, LimitsRequest, MorphApp, MorphContext, Touch, TouchPhase, wgpu};
+use libmorph::{
+    AllFilesAccess, AudioSetup, Frame, LimitsRequest, MorphApp, MorphContext, RenderStatus, Touch,
+    TouchPhase, wgpu,
+};
 use libmsdf::GpuSdfRenderer;
 use libmsdf::drawlist::DrawList;
 use libmsdf::font::{
     BUNDLED_ATLAS_PX_RANGE, FontAtlas, ROBOTO_REGULAR_ASCII, ROBOTO_REGULAR_ATLAS, TextShaper,
 };
 
-use crate::ui::{Layout, Line, SPOKEN, Screen, wrap};
+use crate::ui::{Hit, Layout, Line, SPOKEN, Screen, wrap};
 #[cfg(feature = "stt-moshi-xn")]
 use crate::ui::{MUTED, TEXT};
 use libvoicexn::config::TtsConfig;
+use libvoicexn::models::ModelRoots;
 use libvoicexn::playback;
 #[cfg(feature = "stt-moshi-xn")]
 use libvoicexn::stt;
@@ -44,18 +48,112 @@ const PHRASE: &str =
 /// Utterances kept on screen.
 const HISTORY: usize = 4;
 
-/// A checkpoint folder: `models/<name>` on the desktop, `<data dir>/<name>`
-/// on Android. `--model <dir>` overrides Phonon's on the desktop.
-fn model_dir(ctx: &MorphContext, name: &str) -> PathBuf {
-    if let Some(dir) = ctx.data_dir() {
-        return dir.join(name);
+/// How often All files access is read again while it is off.
+const ACCESS_POLL: Duration = Duration::from_secs(1);
+
+/// The app's own models folder: `<data dir>` on Android, `models/` in the
+/// working directory on the desktop.
+fn app_root(ctx: &MorphContext) -> Option<PathBuf> {
+    if cfg!(target_os = "android") {
+        ctx.data_dir().map(PathBuf::from)
+    } else {
+        Some(PathBuf::from("models"))
     }
+}
+
+/// The value of `--<flag> <value>` on the desktop; Android has no
+/// arguments.
+fn arg<'a>(ctx: &'a MorphContext, flag: &str) -> Option<&'a str> {
     let args = ctx.args();
-    let flag = args.iter().position(|a| a == "--model");
-    match flag.and_then(|i| args.get(i + 1)) {
-        Some(dir) if name == "phonon-31m-en" => PathBuf::from(dir),
-        _ => PathBuf::from("models").join(name),
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).map(String::as_str)
+}
+
+/// Whether All files access is on: `NotRequired` on the desktop. An error
+/// is logged and read as `Missing`.
+fn access(ctx: &MorphContext) -> AllFilesAccess {
+    ctx.all_files_access().unwrap_or_else(|e| {
+        log::warn!("models: all files access: {e}");
+        AllFilesAccess::Missing
+    })
+}
+
+/// Where the models are looked for, in order (plan 20261207_01, 2.8 and
+/// step 5): `VOICEXN_MODELS`, `--models <root>` on the desktop, the shared
+/// root (Android: only with All files access), then the app's own folder.
+fn model_roots(ctx: &MorphContext, access: AllFilesAccess) -> ModelRoots {
+    let mut roots = ModelRoots::from_env();
+    if let Some(dir) = arg(ctx, "--models") {
+        roots = roots.explicit(dir);
     }
+    let shared = if cfg!(target_os = "android") {
+        ctx.external_storage_dir()
+            .filter(|_| access == AllFilesAccess::Granted)
+            .map(|dir| libvoicexn::models::android_shared_root(&dir))
+    } else {
+        libvoicexn::models::desktop_shared_root()
+    };
+    if let Some(dir) = shared {
+        roots = roots.shared(dir);
+    }
+    if let Some(dir) = app_root(ctx) {
+        roots = roots.app(dir);
+    }
+    roots
+}
+
+/// Phonon's config: `--model <dir>` on the desktop names its folder;
+/// otherwise the first complete copy in `roots`. Without one, the app's
+/// own folder, so the worker reports what is missing; the second value
+/// says why nothing was found.
+fn tts_config(ctx: &MorphContext, roots: &ModelRoots) -> (TtsConfig, Option<String>) {
+    if let Some(dir) = arg(ctx, "--model") {
+        return (TtsConfig::for_platform(dir), None);
+    }
+    match TtsConfig::in_roots(roots) {
+        Ok(config) => (config, None),
+        Err(e) => {
+            log::warn!("tts: {e}");
+            let dir = app_root(ctx).unwrap_or_default().join("phonon-31m-en");
+            (TtsConfig::for_platform(dir), Some(e.to_string()))
+        }
+    }
+}
+
+/// Starts Phonon: a new playback ring, joined to libmorph's output, and a
+/// worker over `config`.
+fn start_tts(
+    ctx: &MorphContext,
+    config: TtsConfig,
+    #[cfg(feature = "stt-moshi-xn")] speaking: &mut std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> TtsWorker {
+    // Two seconds of output; the tts thread waits when it is full.
+    // libvoicexn's ends joined to libmorph by two closures (README,
+    // "Using libvoicexn in a libmorph app").
+    let playback = ctx.audio().format().map(|format| {
+        let (producer, mut consumer) = playback::ring(
+            format.sample_rate as usize * 2,
+            format.channels,
+            format.sample_rate,
+        );
+        #[cfg(feature = "stt-moshi-xn")]
+        {
+            *speaking = consumer.speaking();
+        }
+        ctx.audio()
+            .add_source(Box::new(move |out: &mut [f32]| consumer.fill(out)));
+        log::info!(
+            "playback: {} Hz, {} channels",
+            format.sample_rate,
+            format.channels
+        );
+        producer
+    });
+    if playback.is_none() {
+        log::warn!("playback: no audio output");
+    }
+    log::info!("tts: loading {}", config.model_dir.display());
+    TtsWorker::spawn(config, playback)
 }
 
 /// `--quant`'s value, logging what it takes when it is not one.
@@ -78,6 +176,12 @@ pub struct App {
     #[cfg(feature = "stt-moshi-xn")]
     next_frame: Instant,
     tts: TtsWorker,
+    /// Whether Phonon was found; if not, it is looked for again once All
+    /// files access is turned on.
+    tts_found: bool,
+    /// All files access as last read, and when.
+    access: AllFilesAccess,
+    access_read: std::time::Instant,
     status: String,
     /// What was heard and repeated, newest first.
     history: VecDeque<String>,
@@ -85,6 +189,12 @@ pub struct App {
     stt: Option<stt::SttWorker>,
     #[cfg(feature = "stt-moshi-xn")]
     stt_status: String,
+    /// Whether the microphone is ready, so STT can be started again.
+    #[cfg(feature = "stt-moshi-xn")]
+    capture_ready: bool,
+    /// Whether the STT model was found.
+    #[cfg(feature = "stt-moshi-xn")]
+    stt_found: bool,
     /// What STT is doing, for the status line: "listening", or with
     /// `vad-earshot`, the gate's state.
     #[cfg(feature = "stt-moshi-xn")]
@@ -141,13 +251,52 @@ impl App {
                 body.push(line(text, size, SPOKEN, if i == 0 { 18.0 } else { 0.0 }));
             }
         }
-        self.screen.set(layout, status, body);
+        let use_shared = self.access == AllFilesAccess::Missing;
+        self.screen.set(layout, status, body, use_shared);
+    }
+
+    /// Reads All files access again, at most every [`ACCESS_POLL`] while it
+    /// is off; when it comes on, the models not found are looked for again.
+    fn check_access(&mut self, ctx: &mut MorphContext) {
+        if self.access != AllFilesAccess::Missing || self.access_read.elapsed() < ACCESS_POLL {
+            return;
+        }
+        self.access_read = std::time::Instant::now();
+        self.access = access(ctx);
+        if self.access != AllFilesAccess::Granted {
+            return;
+        }
+        log::info!("models: all files access granted");
+        let roots = model_roots(ctx, self.access);
+        if !self.tts_found {
+            let (config, missing) = tts_config(ctx, &roots);
+            self.tts_found = missing.is_none();
+            self.tts.send(TtsRequest::Stop);
+            self.tts = start_tts(
+                ctx,
+                config,
+                #[cfg(feature = "stt-moshi-xn")]
+                &mut self.speaking,
+            );
+            self.status = "loading\u{2026}".into();
+        }
+        #[cfg(feature = "stt-moshi-xn")]
+        if self.capture_ready && !self.stt_found {
+            self.start_stt(ctx);
+        }
+    }
+
+    /// The selected voice, if Phonon has loaded its voices.
+    fn voice(&self) -> Option<String> {
+        self.screen.voices.selected().map(|(_, voice)| voice)
     }
 
     fn speak(&mut self, text: String) {
+        let voice = self.voice();
+        log::info!("tts: speak in {voice:?}");
         self.tts.send(TtsRequest::Speak {
             text: text.clone(),
-            voice: None,
+            voice,
         });
         self.history.push_front(text);
         self.history.truncate(HISTORY);
@@ -207,6 +356,69 @@ impl App {
     }
 }
 
+#[cfg(feature = "stt-moshi-xn")]
+impl App {
+    /// Joins a new microphone ring to libmorph's capture and starts STT on
+    /// the first complete copy in the model roots.
+    fn start_stt(&mut self, ctx: &mut MorphContext) {
+        let Some(format) = ctx.audio().capture_format() else {
+            return;
+        };
+        log::info!(
+            "capture: {} Hz, {} channels, mode {:?}",
+            format.sample_rate,
+            format.channels,
+            ctx.audio().capture_mode()
+        );
+        let roots = model_roots(ctx, self.access);
+        #[cfg_attr(not(feature = "stt-moshi-xn-boost"), allow(unused_mut))]
+        let mut config = match libvoicexn::config::SttConfig::in_roots(&roots) {
+            Ok(config) => config,
+            Err(e) => {
+                log::error!("stt: {e}");
+                self.stt_found = false;
+                self.stt_status = if self.access == AllFilesAccess::Missing {
+                    "STT model not in the app; use shared models".into()
+                } else {
+                    format!("STT model missing: {e}")
+                };
+                return;
+            }
+        };
+        self.stt_found = true;
+        // A shared root never gives an app its phrase list (plan
+        // 20261207_01, 2.8); voicexn keeps its own in its folder.
+        #[cfg(feature = "stt-moshi-xn-boost")]
+        if config.vocab.is_none() {
+            config.vocab = app_root(ctx)
+                .map(|dir| dir.join("vocab.txt"))
+                .filter(|p| p.is_file());
+        }
+        // `--quant` on the desktop; Android has no arguments.
+        if let Some(quant) = arg(ctx, "--quant").and_then(parse_quant) {
+            config.quant = quant;
+        }
+        // Four seconds of 24 kHz mono, read by the stt thread every frame.
+        let (mut mic, capture) = libvoicexn::capture::Mic::new(
+            format.sample_rate,
+            format.channels,
+            self.speaking.clone(),
+            4,
+        );
+        ctx.audio()
+            .add_sink(Box::new(move |c: &libmorph::Captured<'_>| {
+                mic.push(c.samples)
+            }));
+        log::info!(
+            "stt: loading {} ({:?})",
+            config.model_dir.display(),
+            config.quant
+        );
+        self.stt = Some(stt::SttWorker::spawn(config, capture));
+        self.stt_status = "loading STT\u{2026}".into();
+    }
+}
+
 impl MorphApp for App {
     /// libmsdf's fragment stage binds five storage buffers; the downlevel
     /// defaults allow four.
@@ -236,49 +448,29 @@ impl MorphApp for App {
     fn init(ctx: &mut MorphContext) -> Self {
         let atlas = FontAtlas::from_bytes(ROBOTO_REGULAR_ATLAS).expect("bundled atlas parses");
         let shaper = TextShaper::new(ROBOTO_REGULAR_ASCII.to_vec()).expect("bundled face parses");
+        let device = ctx.device().expect("init has a device");
+        let queue = ctx.queue().expect("init has a queue");
         let sdf = GpuSdfRenderer::new_with_msdf_layers(
-            ctx.device(),
+            device,
             ctx.surface_format(),
             atlas.width,
             atlas.height,
             atlas.layer_count(),
         );
-        sdf.upload_msdf_atlas(
-            ctx.queue(),
-            atlas.width,
-            atlas.height,
-            &atlas.to_rgba_bytes(),
-        );
-        sdf.upload_glyph_table(ctx.queue(), &atlas.glyph_table_u32s());
-        // Two seconds of output; the tts thread waits when it is full.
+        sdf.upload_msdf_atlas(queue, atlas.width, atlas.height, &atlas.to_rgba_bytes());
+        sdf.upload_glyph_table(queue, &atlas.glyph_table_u32s());
         #[cfg(feature = "stt-moshi-xn")]
         let mut speaking = std::sync::Arc::default();
-        // libvoicexn's ends joined to libmorph by two closures (README,
-        // "Using libvoicexn in a libmorph app").
-        let playback = ctx.audio().format().map(|format| {
-            let (producer, mut consumer) = playback::ring(
-                format.sample_rate as usize * 2,
-                format.channels,
-                format.sample_rate,
-            );
+        let access = access(ctx);
+        log::info!("models: all files access {access:?}");
+        let roots = model_roots(ctx, access);
+        let (config, missing) = tts_config(ctx, &roots);
+        let tts = start_tts(
+            ctx,
+            config,
             #[cfg(feature = "stt-moshi-xn")]
-            {
-                speaking = consumer.speaking();
-            }
-            ctx.audio()
-                .add_source(Box::new(move |out: &mut [f32]| consumer.fill(out)));
-            log::info!(
-                "playback: {} Hz, {} channels",
-                format.sample_rate,
-                format.channels
-            );
-            producer
-        });
-        if playback.is_none() {
-            log::warn!("playback: no audio output");
-        }
-        let model = model_dir(ctx, "phonon-31m-en");
-        log::info!("tts: loading {}", model.display());
+            &mut speaking,
+        );
         Self {
             atlas,
             shaper,
@@ -287,13 +479,20 @@ impl MorphApp for App {
             screen: Screen::new(),
             #[cfg(feature = "stt-moshi-xn")]
             next_frame: Instant::now(),
-            tts: TtsWorker::spawn(TtsConfig::for_platform(model), playback),
+            tts,
+            tts_found: missing.is_none(),
+            access,
+            access_read: std::time::Instant::now(),
             status: "loading\u{2026}".into(),
             history: VecDeque::new(),
             #[cfg(feature = "stt-moshi-xn")]
             stt: None,
             #[cfg(feature = "stt-moshi-xn")]
             stt_status: "waiting for the microphone\u{2026}".into(),
+            #[cfg(feature = "stt-moshi-xn")]
+            capture_ready: false,
+            #[cfg(feature = "stt-moshi-xn")]
+            stt_found: false,
             #[cfg(feature = "stt-moshi-xn")]
             stt_doing: if cfg!(feature = "vad-earshot") {
                 "tap to talk"
@@ -311,44 +510,8 @@ impl MorphApp for App {
 
     #[cfg(feature = "stt-moshi-xn")]
     fn on_capture_ready(&mut self, ctx: &mut MorphContext) {
-        let Some(format) = ctx.audio().capture_format() else {
-            return;
-        };
-        log::info!(
-            "capture: {} Hz, {} channels, mode {:?}",
-            format.sample_rate,
-            format.channels,
-            ctx.audio().capture_mode()
-        );
-        // Four seconds of 24 kHz mono, read by the stt thread every frame.
-        let (mut mic, capture) = libvoicexn::capture::Mic::new(
-            format.sample_rate,
-            format.channels,
-            self.speaking.clone(),
-            4,
-        );
-        ctx.audio()
-            .add_sink(Box::new(move |c: &libmorph::Captured<'_>| {
-                mic.push(c.samples)
-            }));
-        let mut config =
-            libvoicexn::config::SttConfig::for_platform(model_dir(ctx, "stt-1b-en_fr"));
-        // `--quant` on the desktop; Android has no arguments.
-        let args = ctx.args();
-        let flag = args.iter().position(|a| a == "--quant");
-        if let Some(quant) = flag
-            .and_then(|i| args.get(i + 1))
-            .and_then(|q| parse_quant(q))
-        {
-            config.quant = quant;
-        }
-        log::info!(
-            "stt: loading {} ({:?})",
-            config.model_dir.display(),
-            config.quant
-        );
-        self.stt = Some(stt::SttWorker::spawn(config, capture));
-        self.stt_status = "loading STT\u{2026}".into();
+        self.capture_ready = true;
+        self.start_stt(ctx);
     }
 
     fn update(&mut self, ctx: &mut MorphContext, _dt: Duration) {
@@ -363,6 +526,7 @@ impl MorphApp for App {
             let interval = Duration::from_secs(1) / LISTENING_FPS;
             self.next_frame = self.next_frame.max(now) + interval;
         }
+        self.check_access(ctx);
         #[cfg(feature = "stt-moshi-xn")]
         self.poll_stt();
         for event in self.tts.poll() {
@@ -373,6 +537,12 @@ impl MorphApp for App {
                         "TTS ready \u{b7} load {load_ms} ms \u{b7} {} voices",
                         voices.len()
                     );
+                    // Every voice Phonon loaded, in its order (plan
+                    // 20261207_01, step 5); the selection stays on its
+                    // voice across a reload.
+                    self.screen
+                        .voices
+                        .set_items(voices.into_iter().map(|v| (v.clone(), v)).collect());
                 }
                 TtsEvent::LoadFailed(e) => self.status = format!("model missing: {e}"),
                 TtsEvent::FirstAudio { ms, .. } => self.status = format!("first audio {ms} ms"),
@@ -392,7 +562,23 @@ impl MorphApp for App {
 
     /// A tap repeats the last utterance, or says the demo sentence; with
     /// `vad-earshot`, once STT has loaded, it is tap to talk.
-    fn on_touch(&mut self, _ctx: &mut MorphContext, touch: Touch) {
+    fn on_touch(&mut self, ctx: &mut MorphContext, touch: Touch) {
+        // The voice selection and the shared models button take their taps.
+        if touch.phase == TouchPhase::Ended {
+            match self.screen.tap(touch.x, touch.y) {
+                Some(Hit::Voice) => {
+                    log::info!("voice: {:?}", self.voice());
+                    return;
+                }
+                Some(Hit::UseShared) => {
+                    if let Err(e) = ctx.open_all_files_access_settings() {
+                        log::error!("models: all files access settings: {e}");
+                    }
+                    return;
+                }
+                None => {}
+            }
+        }
         // Tap to talk (plan 20261022_03, decision 4): a tap arms, a tap while
         // listening closes, and a tap while voicexn speaks stops it and arms.
         #[cfg(feature = "vad-earshot")]
@@ -422,23 +608,19 @@ impl MorphApp for App {
         }
     }
 
-    fn render(&mut self, ctx: &mut MorphContext, frame: &Frame<'_>) {
+    fn render(&mut self, ctx: &mut MorphContext, frame: &Frame<'_>) -> RenderStatus {
         let draw = DrawContext {
             px_range: BUNDLED_ATLAS_PX_RANGE,
             ..DrawContext::new(Some(&self.atlas), Some(&self.shaper))
         };
         self.screen.draw(&mut self.list, &draw);
         let (w, h) = frame.size;
-        self.sdf.render_draw_list(
-            ctx.device(),
-            ctx.queue(),
-            frame.view,
-            w,
-            h,
-            1.0,
-            &self.list,
-            0.0,
-        );
+        let (Some(device), Some(queue)) = (ctx.device(), ctx.queue()) else {
+            return RenderStatus::Skipped;
+        };
+        self.sdf
+            .render_draw_list(device, queue, frame.view, w, h, 1.0, &self.list, 0.0);
+        RenderStatus::Drawn
     }
 }
 
