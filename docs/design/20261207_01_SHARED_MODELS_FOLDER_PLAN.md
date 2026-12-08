@@ -541,3 +541,21 @@ libvoicexn 0.4.1 → **0.4.2**: `migrate` is additive.
   shared root on the first launch with access on, and the next launch
   loads both models from the shared root, with only `vocab.txt` left in
   the data folder.
+
+## Amendment — 2026-12-07 22:22 EST: migrate deletes only what it moved
+
+On the owner's instruction of 2026-12-07 ("the code shouldn't delete the
+unused sizes, that was because we pushed them manually"). This replaces
+the 22:16 EST amendment's 2.9 item 1.3, and the step 6 test "an extra
+file in the app's copy is not copied"; the rest of that amendment
+stands.
+
+- 2.9 item 1.3 now reads: then the files moved are deleted from the app's
+  folder, `found.dir`: each file in `needed`, and each of `spec.dirs`.
+  Any other file there, such as another quantization, is left. The folder
+  is removed only when nothing is left in it.
+- Step 6's tests: a file `needed` doesn't name is neither copied nor
+  deleted; an app's folder left empty is removed.
+- The S23's unused quantizations were removed by hand, on the owner's
+  instruction, because they had been pushed by hand. That is no part of
+  what the library does.
