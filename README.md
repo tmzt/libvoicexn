@@ -212,6 +212,65 @@ Mimi, is [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/): an app
 that ships it must credit Kyutai. The example's font is Roboto
 (Apache-2.0), bundled by libmsdf.
 
+## Shared models
+
+One copy of the models can serve every app on a machine or a phone
+([the shared models folder plan](docs/design/20261207_01_SHARED_MODELS_FOLDER_PLAN.md)).
+An app lists the folders it looks in, in order, and loads the first
+complete copy, one with every file it needs at the size the built-in
+manifest (`libvoicexn::models`, and `scripts/models.tsv` for the scripts)
+gives:
+
+```rust
+use libvoicexn::config::{SttConfig, TtsConfig};
+use libvoicexn::models::{ModelRoots, android_shared_root, desktop_shared_root};
+
+let mut roots = ModelRoots::from_env();             // VOICEXN_MODELS, if set
+if let Some(dir) = &args.models { roots = roots.explicit(dir); }
+if let Some(shared) = desktop_shared_root() { roots = roots.shared(shared); }
+// On Android, with All files access:
+//     roots = roots.shared(android_shared_root(&ctx.external_storage_dir()?));
+roots = roots.app(data_dir);                       // the app's own copy
+let stt = SttConfig::in_roots(&roots)?;            // NotFound lists each folder and why
+let tts = TtsConfig::in_roots(&roots)?;
+```
+
+| Platform | Shared folder |
+|---|---|
+| macOS | `~/Library/Application Support/voicexn/models` |
+| Linux | `$XDG_DATA_HOME/voicexn/models`, else `~/.local/share/voicexn/models` |
+| Windows | `%LOCALAPPDATA%\voicexn\models` |
+| Android | `/storage/emulated/0/voicexn/models` (the internal storage) |
+
+On Android, reading files that adb or another app put on the internal
+storage needs **All files access** (`MANAGE_EXTERNAL_STORAGE`). With
+libmorph, declare it with `gradle_project(id).all_files_access()`, build
+with `mobile-all-files-access`, and ask with
+`ctx.open_all_files_access_settings()`. Without it, the shared folder is
+passed over and the app's own copy is used. A shared folder never gives an
+app its `vocab.txt`.
+
+To fill the shared folders:
+
+```sh
+scripts/push-shared.sh                     # the phone, over adb: both models, STT in q4k
+STT_QUANTS="q4k q8_0" scripts/push-shared.sh
+scripts/push-shared.sh --clean             # also remove staged and replaced copies
+scripts/link-shared.sh ~/src/common-models # the desktop: link each model folder there
+```
+
+`push-shared.sh` needs no `run-as` and no app installed. It stages each
+model under `voicexn/models/.voicexn/partial/`, checks every file's
+SHA-256 on the phone, and renames the staged folder into place; a copy
+that is already complete and correct is left alone. `link-shared.sh`
+replaces only links, never a real folder.
+
+An app can also copy its own models into a shared folder with
+`models::install`, which stages, checks and renames the same way and
+never deletes a model folder. With the `models-verify` feature,
+`models::verify` and `install`'s `verify` check each SHA-256 (sha2 0.11,
+about 2.4 GB/s on an Apple M-series Mac).
+
 ## Vocabulary boosting
 
 With `stt-moshi-xn-boost`, the STT model is biased toward a list of
