@@ -102,6 +102,53 @@ fn model_roots(ctx: &MorphContext, access: AllFilesAccess) -> ModelRoots {
     roots
 }
 
+/// Moves each model in the app's own folder into the shared root, on a
+/// thread of its own (plan 20261207_01, 2.9 and step 6): Android only, once
+/// All files access is granted. Each model it moves sends a status line;
+/// the channel closes when it ends.
+fn start_migration(ctx: &MorphContext) -> Option<std::sync::mpsc::Receiver<String>> {
+    use libvoicexn::models::{PHONON_31M_EN, migrate};
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    let shared = libvoicexn::models::android_shared_root(&ctx.external_storage_dir()?);
+    let own = ModelRoots::default().app(app_root(ctx)?);
+    #[cfg_attr(not(feature = "stt-moshi-xn"), allow(unused_mut))]
+    let mut models = vec![(&PHONON_31M_EN, PHONON_31M_EN.all_files())];
+    #[cfg(feature = "stt-moshi-xn")]
+    {
+        use libvoicexn::models::STT_1B_EN_FR;
+        // The quantization STT loads, with its overrides.
+        let quant = libvoicexn::config::SttConfig::for_platform("").quant;
+        models.push((&STT_1B_EN_FR, STT_1B_EN_FR.needed_for(quant)));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("migrate".into())
+        .spawn(move || {
+            for (spec, needed) in models {
+                let Ok(found) = own.find(spec, &needed) else {
+                    continue;
+                };
+                let _ = tx.send(format!(
+                    "moving the {} model to the shared folder\u{2026}",
+                    spec.name
+                ));
+                if let Err(e) = migrate(&found, &shared, spec, &needed) {
+                    log::error!("models: {}: not moved: {e}", spec.name);
+                    let _ = tx.send(format!("{}: not moved: {e}", spec.name));
+                }
+            }
+        });
+    match spawned {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            log::error!("models: no migration thread: {e}");
+            None
+        }
+    }
+}
+
 /// Phonon's config: `--model <dir>` on the desktop names its folder;
 /// otherwise the first complete copy in `roots`. Without one, the app's
 /// own folder, so the worker reports what is missing; the second value
@@ -182,6 +229,8 @@ pub struct App {
     /// All files access as last read, and when.
     access: AllFilesAccess,
     access_read: std::time::Instant,
+    /// The migration's messages, while it runs, and its latest.
+    moving: Option<(std::sync::mpsc::Receiver<String>, String)>,
     status: String,
     /// What was heard and repeated, newest first.
     history: VecDeque<String>,
@@ -222,7 +271,10 @@ impl App {
             bottom: safe.bottom,
         };
         #[cfg_attr(not(feature = "stt-moshi-xn"), allow(unused_mut))]
-        let mut status = vec![self.status.clone()];
+        let mut status = vec![match &self.moving {
+            Some((_, text)) if !text.is_empty() => text.clone(),
+            _ => self.status.clone(),
+        }];
         let mut body = Vec::new();
         let line = |text: String, size: f32, color, gap| Line {
             text,
@@ -267,6 +319,7 @@ impl App {
             return;
         }
         log::info!("models: all files access granted");
+        self.moving = start_migration(ctx).map(|rx| (rx, String::new()));
         let roots = model_roots(ctx, self.access);
         if !self.tts_found {
             let (config, missing) = tts_config(ctx, &roots);
@@ -284,6 +337,25 @@ impl App {
         if self.capture_ready && !self.stt_found {
             self.start_stt(ctx);
         }
+    }
+
+    /// Reads the migration's messages; a failure stays in the status line.
+    fn poll_migration(&mut self) {
+        let Some((rx, text)) = &mut self.moving else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(message) => *text = message,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        if text.contains("not moved") {
+            self.status = std::mem::take(text);
+        }
+        log::info!("models: migration finished");
+        self.moving = None;
     }
 
     /// The selected voice, if Phonon has loaded its voices.
@@ -483,6 +555,10 @@ impl MorphApp for App {
             tts_found: missing.is_none(),
             access,
             access_read: std::time::Instant::now(),
+            moving: (access == AllFilesAccess::Granted)
+                .then(|| start_migration(ctx))
+                .flatten()
+                .map(|rx| (rx, String::new())),
             status: "loading\u{2026}".into(),
             history: VecDeque::new(),
             #[cfg(feature = "stt-moshi-xn")]
@@ -527,6 +603,7 @@ impl MorphApp for App {
             self.next_frame = self.next_frame.max(now) + interval;
         }
         self.check_access(ctx);
+        self.poll_migration();
         #[cfg(feature = "stt-moshi-xn")]
         self.poll_stt();
         for event in self.tts.poll() {

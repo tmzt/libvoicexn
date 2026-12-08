@@ -15,7 +15,7 @@ name = "voicexn"
 path = "src/main.rs"
 
 [dependencies]
-libvoicexn = { path = "../.." }
+libvoicexn = { path = "../..", features = ["models-verify"] }
 # Its own libmorph revision: libvoicexn has no libmorph (plan 20261029_01,
 # decision 2); the audio ends are joined by two closures in src/lib.rs.
 libmorph = { git = "https://github.com/tmzt/libmorph", rev = "57ac4614676be48c53fc2cca60b966046864805d" }
